@@ -42,7 +42,7 @@ Customize your Apple Wallet card appearances on iOS without a jailbreak, compute
 
 1. Clone the repository:
    ```bash
-   git clone https://github.com/Asdgajz/hotskins
+   git clone github.com/dbxnzx/hotskins
    cd HotSkins
    ```
 2. Open `HotSkins.xcodeproj` in Xcode.

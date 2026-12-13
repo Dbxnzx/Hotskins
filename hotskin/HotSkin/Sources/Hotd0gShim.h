@@ -56,4 +56,10 @@ BOOL hd_has_carrier(void);
 NSDictionary *hd_direct_grant(NSString *path);
 void hd_release_extension(int64_t handle);
 
+// Containers need the other route: the inode walk stops at the container parents,
+// PhotosFileProvider's traversal is what reaches /private/var/mobile/Containers.
+// Returns a handle when the inode route won; the photos route consumes its scope
+// itself, and then `handle` is -1 but the path is openable for the process.
+NSDictionary *hd_container_grant(NSString *path);
+
 #endif /* Hotd0gShim_h */

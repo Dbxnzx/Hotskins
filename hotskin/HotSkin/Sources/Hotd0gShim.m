@@ -1176,6 +1176,21 @@ void hd_release_extension(int64_t handle) {
     if (handle > 0) sandbox_extension_release(handle);
 }
 
+/// Containers: try the inode walk first, then the PhotosFileProvider traversal.
+NSDictionary *hd_container_grant(NSString *path) {
+    NSDictionary *direct = hd_direct_grant(path);
+    if ([direct[@"ok"] boolValue]) return direct;
+
+    NSDictionary *photos = hd_photos_grant(path);
+    if ([photos[@"ok"] boolValue]) {
+        return @{ @"ok": @YES, @"path": photos[@"resolved"] ?: path,
+                  @"handle": @(-1), @"route": @"photos",
+                  @"writable": photos[@"writable"] ?: @NO };
+    }
+    return @{ @"ok": @NO, @"handle": @(-1), @"route": @"none",
+              @"error": photos[@"error"] ?: direct[@"error"] ?: @"refused" };
+}
+
 /// Grant `path` by walking down from the deepest ancestor this process can already
 /// lstat: grant the ancestor, readdir one component, grant that inode, repeat — no
 /// volume-wide inode sweep, so it costs a handful of XPC round trips instead of

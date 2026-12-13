@@ -1,92 +1,78 @@
-# HotSkin — скины карт Wallet без pairing
+# HotSkin
 
-Приложение под hotd0g: даёшь фото — оно само собирает нужные файлы и переписывает
-скин карты прямо на устройстве. Ни pairing-файла, ни туннеля `10.7.0.1`, ни
-компьютера, ни Rust-прослойки `AirliftFFI`.
+Custom Apple Wallet card artwork on iPhone, without a jailbreak and without a computer
+in the loop: pick a folder once, pick a card, hand it a photo — the app rewrites that
+card's artwork on the device.
 
-## Что внутри
+It rewrites Apple Wallet card artwork on the device.
 
-```
-HotSkin/
-├── Skins.xcodeproj          # готовый проект (Xcode 16+, синхронизированная папка Sources)
-├── Info.plist
-└── Sources/
-    ├── HotSkinApp.swift     # точка входа
-    ├── ContentView.swift    # экран: доступ → карты → лог
-    ├── SkinRenderer.swift   # фото → 11 файлов Wallet
-    ├── HDWallet.h/.m        # слой Wallet: список карт, запись скинов, сброс кэша
-    ├── Hotd0gShim.h/.m      # вендоренный shim hotd0g (GPL-3.0) + наши правки
-    └── BridgingHeader.h
-```
+It is a port of the Wallet-skin part of [AirCard-iOS](https://github.com/mak5er/AirCard-iOS)
+from the `airlift` pairing/tunnel exploit to [hotd0g](https://github.com/lostfnm/hotd0g),
+the `siriactionsd` + `PhotosFileProvider` sandbox escape. No pairing file, no
+LocalDevVPN, no Rust FFI layer, no host machine.
 
-## Как собрать
+Tested on iOS 27.x. hotd0g covers iOS 15.0–27.3 (RC).
 
-1. Открыть `Skins.xcodeproj` в Xcode.
-2. Выбрать target **Skins** → Signing & Capabilities → **Team** = свой Apple ID
-   (Personal Team подходит; App Group не нужен — наоборот, без него путь идёт через hotd0g).
-3. Подключить iPhone, выбрать его как destination, **Run**.
-4. На телефоне: Настройки → Основные → VPN и управление устройством → доверить профилю.
+## What is here
 
-Сборка из терминала (без подписи, только проверка компиляции):
+| Path | What it is |
+|---|---|
+| `HotSkin/` | The iOS app. SwiftUI UI, Objective-C transport, vendored hotd0g shim. |
+| `wallet-skins/` | Fallback without an app: a Python script that builds the same skin files, plus instructions for pushing them by hand with a file manager (e.g. WQ Files). |
+
+## How it works
+
+Wallet renders an Apple Pay card from `cardBackgroundCombined@3x.png` and friends inside
+`/private/var/mobile/Library/Passes/Cards/<card-id>.pkpass/`. Writing there is what needs
+the sandbox escape.
+
+- **Access.** `hd_direct_grant()` walks down from the deepest ancestor the process can
+  `lstat` (usually `/private/var`): grant that inode through the `LocalStorage` provider's
+  `fid=<inode>` namespace, `opendir` it, `readdir` to the next component, grant that one,
+  and so on. No volume-wide inode sweep.
+- **Extension lifetime.** Intermediate extensions are released as the walk descends, the
+  target one right after the work is done — one live extension per operation, so a run
+  over twenty cards never piles them up.
+- **Writing.** Plain `NSFileManager`/POSIX once granted. The mode and data-protection
+  class are taken from the file being replaced, because `passd` has to stay able to read it.
+- **Cache.** `FrontFace` / `Preview` / `PlaceHolder` inside `<id>.cache` and `<id>.pkcache`
+  are overwritten with junk, which forces Wallet to redraw from the `.pkpass`.
+- **Skin files.** `cardBackgroundCombined`, `diffuse`, `background`, `strip` at `@3x`
+  (1536×969) and `@2x` (1024×646), plus three PDF variants — the same set AirCard writes.
+- **Themes.** A ready-made `.passthm` package (a zip of `TelephonyUI-N/…` files) can be
+  imported as-is, by the in-app picker or by opening it from Files — the package's own file
+  names and languages are preserved, so themes built with Cowabunga or Nugget land exactly
+  as authored. The zip is read by a small built-in reader (stored + deflate, no ZIP64).
+- **PosterBoard (disabled).** The "Обои" pane checks whether the
+  `com.apple.PosterBoard` container is reachable — the animated wallpaper descriptors live
+  in another app's container, so this decides whether `.tendies` injection is possible at
+  all. Containers need the `PhotosFileProvider` traversal route, which
+  `hd_container_grant()` falls back to. A `.tendies` package can be inspected without
+  writing. The pane is off until that access is confirmed.
+- **Keypad (implemented, disabled).** The lock screen keypad pane exists and writes
+  correctly — verified on device: tiles land in `TelephonyUI-10/9` under the same names
+  iOS itself uses, and read back byte for byte. iOS 27 still renders its own keypad, so
+  the pane is behind `keypadEnabled = false` in `ContentView.swift`. See
+  `HotSkin/README.md` for the measurements.
+
+## Build
 
 ```bash
-xcodebuild -project Skins.xcodeproj -scheme Skins -configuration Release \
-  -sdk iphoneos -destination 'generic/platform=iOS' \
-  -derivedDataPath build/DD CODE_SIGNING_ALLOWED=NO build
+cd HotSkin && ./build-ipa.sh          # unsigned build/Skins.ipa
 ```
 
-## Как пользоваться
+Or open `HotSkin/Skins.xcodeproj`, set your Team, and run on the device. A Personal Team
+is enough: hotd0g needs no App Group, only an `application-identifier`, which any signing
+gives it. Set your own `PRODUCT_BUNDLE_IDENTIFIER` — it ships as `com.example.hotskin`.
 
-1. **Выбрать папку-носитель** — один раз, любую папку в «На iPhone». Это bookmark,
-   из которого hotd0g берёт FileProvider-идентификатор; без него доступа нет.
-2. **Найти карты** — приложение открывает `/private/var/mobile/Library/Passes/Cards`
-   и показывает список карт с превью текущего скина.
-3. Тап по карте → выбрать фото → приложение собирает 11 файлов, пишет их в
-   `<card-id>.pkpass` и портит кэш отрисовки.
-4. Смахнуть Wallet из переключателя приложений и открыть заново. Если фон не
-   сменился — перезагрузить устройство.
+## Use
 
-## Как это работает под капотом
+1. Pick a folder in **On My iPhone** once. That bookmark is the FileProvider carrier
+   hotd0g forges; nothing is read from it.
+2. Tap **Find cards**, tap a card, pick a photo.
+3. Close Wallet from the app switcher and open it again.
 
-- **Доступ.** `hd_direct_grant()` идёт от самого глубокого предка, который процесс
-  может `lstat` (обычно `/private/var`), вниз по одной компоненте: grant inode →
-  `opendir` → `readdir` → следующий inode. Это маршрут `LocalStorage fid=<inode>`
-  от `siriactionsd`. Никакого свипа по миллиону inode — несколько XPC-раундов на путь.
-- **Освобождение.** Промежуточные расширения освобождаются по мере спуска, целевое —
-  сразу после операции (`hd_release_extension`). На листинг — один grant, на запись
-  карты — один, на кэш — до двух. Двадцать карт не оставляют двадцать расширений.
-- **Запись.** Обычный `NSFileManager`/POSIX после grant. Права (`0644`) и класс защиты
-  данных берутся у старого файла — `passd` должен суметь прочитать новый.
-- **Кэш.** `FrontFace`/`Preview`/`PlaceHolder` в `<id>.cache` и `<id>.pkcache`
-  затираются мусором — тот же приём, что в AirCard, чтобы Wallet перерисовал карту.
-- **Файлы скина.** `cardBackgroundCombined`, `diffuse`, `background`, `strip` в
-  `@3x` (1536×969) и `@2x` (1024×646) + три PDF — ровно набор AirCard.
+## Licence
 
-## Проверено на устройстве
-
-iOS 27.x (iPhone 15): доступ к `Passes/Cards` получен маршрутом
-`LocalStorage fid=<inode>`, расширение выдано записываемым, скин записан в
-`.pkpass` и Wallet перерисовал карту. Компьютер, pairing-файл и туннель не
-участвовали.
-
-Если на другой прошивке что-то из этого сломается:
-
-| Симптом | Что значит |
-|---|---|
-| `no access to Passes/Cards: …` | grant по inode не прошёл: в логе будет `direct grant …: anchor …` и конкретная компонента, на которой отказали |
-| `N file(s) could not be written` | расширение выдано read-only — демон счёл папку неwritable; тогда запись надо вести не через `LocalStorage`, а через маршрут `PhotosFileProvider` (он в шиме есть, `hd_photos_grant`) |
-| `Siri Shortcuts service unavailable … 4097` | подпись не совпадает с bundle id, или iOS ещё не зарегистрировала приложение (переустановить/перезагрузить) |
-| карты нашлись, скин не применился | кэш не сброшен: проверить в логе строку `cache: … leaf file(s) invalidated` |
-
-## Лицензия
-
-`Hotd0gShim.h/.m` — вендоренный код hotd0g (Simon Münch, GPL-3.0-or-later), с
-добавленными `hd_set_carrier_bookmark`, `hd_direct_grant`, `hd_release_extension`.
-Поэтому проект в целом — **GPL-3.0-or-later**. Для личной сборки на своё
-устройство это ничего не меняет; для распространения — обязывает.
-
-## Дальше
-
-- Прикрутить полноценный UI AirCard (сетка карт, кроп фото, палитра) — сейчас
-  интерфейс минимальный, но сценарий тот же.
-- Иконка приложения, нормальные названия карт (по `pass.json` сети/банка).
+GPL-3.0-or-later. The vendored hotd0g shim is GPL-3.0 and pulls the whole project with it.
+See `NOTICE.md` for attribution.

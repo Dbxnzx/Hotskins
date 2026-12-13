@@ -1,0 +1,26 @@
+# macOS / Xcode
+.DS_Store
+build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+*.dSYM
+
+# Local build output: re-create with ./build-ipa.sh
+*.ipa
+
+# Scratch files from a local session
+*.log
+sim*.png
+HotSkin.zip
+
+# Third-party checkouts kept only as reference on the author's machine.
+# They are other people's projects: clone them from their own repositories.
+_src/
+
+# QA screenshots from the simulator
+ui_*.png
+
+# Release artifacts
+dist/

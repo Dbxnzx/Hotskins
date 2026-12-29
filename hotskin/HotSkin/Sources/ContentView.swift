@@ -16,9 +16,10 @@ import UniformTypeIdentifiers
 
 final class AppModel: ObservableObject {
 
-    enum PhotoTarget {
-        case card(HDWalletCard)
-        case passcode
+    /// The card whose skin is open in the preview sheet.
+    struct CardSelection: Identifiable {
+        let card: HDWalletCard
+        var id: String { card.identifier }
     }
 
     @Published var cards: [HDWalletCard] = []
@@ -32,7 +33,7 @@ final class AppModel: ObservableObject {
 
     // photo picking
     @Published var showingPhotoPicker = false
-    @Published var photoTarget: PhotoTarget?
+    @Published var editingCard: CardSelection?
 
     // passcode pane
     @Published var passcodeMode: PasscodeSkin.Mode = .seamless
@@ -219,31 +220,18 @@ final class AppModel: ObservableObject {
 
     // MARK: photo picking
 
-    func requestPhoto(for card: HDWalletCard) {
-        photoTarget = .card(card)
-        showingPhotoPicker = true
+    /// Opens the preview; nothing is written until the sheet calls applyCardSkins.
+    func editSkin(of card: HDWalletCard) {
+        editingCard = CardSelection(card: card)
     }
 
     func requestPasscodePhoto() {
-        photoTarget = .passcode
         showingPhotoPicker = true
-    }
-
-    func handlePickedImage(_ image: UIImage) {
-        switch photoTarget {
-        case .card(let card):
-            applyCardSkins(image, to: card)
-        case .passcode:
-            loadPasscodeSource(image)
-        case .none:
-            break
-        }
-        photoTarget = nil
     }
 
     // MARK: card skins
 
-    private func applyCardSkins(_ image: UIImage, to card: HDWalletCard) {
+    func applyCardSkins(_ image: UIImage, to card: HDWalletCard) {
         busy = true
         error = nil
         queue.async { [weak self] in
@@ -372,7 +360,7 @@ final class AppModel: ObservableObject {
 
     // MARK: passcode theme
 
-    private func loadPasscodeSource(_ image: UIImage) {
+    func loadPasscodeSource(_ image: UIImage) {
         busy = true
         error = nil
         let mode = passcodeMode
@@ -584,7 +572,7 @@ struct ContentView: View {
                 Task {
                     if let data = try? await item.loadTransferable(type: Data.self),
                        let image = UIImage(data: data) {
-                        model.handlePickedImage(image)
+                        model.loadPasscodeSource(image)
                     }
                 }
             }
@@ -626,11 +614,42 @@ struct ContentView: View {
     }
 }
 
-// MARK: - shared bits
+// MARK: - design system
 
 enum Palette {
     static let accent = Color(red: 0.36, green: 0.86, blue: 0.78)
     static let accentDeep = Color(red: 0.20, green: 0.62, blue: 0.95)
+}
+
+private enum Motion {
+    /// Touch feedback: quick, with a little bounce.
+    static let press = Animation.spring(response: 0.28, dampingFraction: 0.65)
+    /// Layout and content changes.
+    static let smooth = Animation.spring(response: 0.45, dampingFraction: 0.82)
+}
+
+@MainActor
+private enum Haptics {
+    static func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle = .light) {
+        UIImpactFeedbackGenerator(style: style).impactOccurred()
+    }
+}
+
+private struct GlassCard: ViewModifier {
+    let radius: CGFloat
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .background(.ultraThinMaterial, in: shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.08)))
+    }
+}
+
+private extension View {
+    func glassCard(radius: CGFloat = 22) -> some View {
+        modifier(GlassCard(radius: radius))
+    }
 }
 
 struct Backdrop: View {
@@ -649,36 +668,118 @@ struct Backdrop: View {
     }
 }
 
+/// The scrolling column every pane shares: backdrop, status on top, content below.
+private struct PaneScroll<Content: View>: View {
+    @ObservedObject var model: AppModel
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                StatusBar(model: model)
+                content
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 32)
+        }
+        .background { Backdrop() }
+    }
+}
+
 struct StatusBar: View {
     @ObservedObject var model: AppModel
 
+    private var tone: Color { model.hasCarrier ? Palette.accent : .orange }
+
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             Circle()
-                .fill(model.hasCarrier ? Palette.accent : Color.orange)
+                .fill(tone)
                 .frame(width: 8, height: 8)
-                .shadow(color: (model.hasCarrier ? Palette.accent : .orange).opacity(0.8), radius: 4)
-            VStack(alignment: .leading, spacing: 1) {
+                .shadow(color: tone.opacity(0.8), radius: 4)
+            VStack(alignment: .leading, spacing: 2) {
                 Text(model.status)
                     .font(.footnote.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.9))
+                    .contentTransition(.opacity)
                 if let error = model.error {
                     Text(error)
-                        .font(.caption2)
+                        .font(.caption)
                         .foregroundStyle(.orange)
-                        .lineLimit(2)
+                        .lineLimit(3)
+                        .transition(.opacity)
                 }
             }
-            Spacer()
+            Spacer(minLength: 0)
             if model.busy {
-                ProgressView().controlSize(.small).tint(Palette.accent)
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(Palette.accent)
+                    .transition(.scale.combined(with: .opacity))
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .strokeBorder(.white.opacity(0.08)))
+        .padding(.vertical, 12)
+        .glassCard(radius: 16)
+        .animation(Motion.smooth, value: model.busy)
+        .animation(Motion.smooth, value: model.error)
+        .animation(Motion.smooth, value: model.status)
+    }
+}
+
+// MARK: buttons
+
+/// Scales down under the finger; used for tiles and custom controls.
+private struct PressableStyle: ButtonStyle {
+    var scale: CGFloat = 0.96
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? scale : 1)
+            .animation(Motion.press, value: configuration.isPressed)
+    }
+}
+
+private struct ActionButtonStyle: ButtonStyle {
+    let prominent: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        ActionButtonBody(configuration: configuration, prominent: prominent)
+    }
+}
+
+/// A view of its own so that it can read `isEnabled` from the environment.
+private struct ActionButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let prominent: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    private var fill: AnyShapeStyle {
+        guard prominent else { return AnyShapeStyle(.ultraThinMaterial) }
+        guard isEnabled else { return AnyShapeStyle(Color.white.opacity(0.08)) }
+        return AnyShapeStyle(LinearGradient(colors: [Palette.accent, Palette.accentDeep],
+                                            startPoint: .leading, endPoint: .trailing))
+    }
+
+    private var foreground: Color {
+        guard isEnabled else { return .white.opacity(0.4) }
+        return prominent ? .black : Palette.accent
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        configuration.label
+            .font(.body.weight(.semibold))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .foregroundStyle(foreground)
+            .background(fill, in: shape)
+            .overlay(shape.strokeBorder(.white.opacity(prominent ? 0 : 0.10)))
+            .contentShape(shape)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .opacity(configuration.isPressed ? 0.9 : 1)
+            .animation(Motion.press, value: configuration.isPressed)
+            .animation(Motion.smooth, value: isEnabled)
     }
 }
 
@@ -689,21 +790,102 @@ struct PrimaryButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: icon)
-                Text(title).fontWeight(.semibold)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
-            .background(enabled
-                        ? AnyShapeStyle(LinearGradient(colors: [Palette.accent, Palette.accentDeep],
-                                                       startPoint: .leading, endPoint: .trailing))
-                        : AnyShapeStyle(Color.white.opacity(0.08)),
-                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .foregroundStyle(enabled ? Color.black : Color.white.opacity(0.4))
+        Button {
+            Haptics.impact(.medium)
+            action()
+        } label: {
+            Label(title, systemImage: icon)
         }
+        .buttonStyle(ActionButtonStyle(prominent: true))
         .disabled(!enabled)
+    }
+}
+
+private struct SecondaryButton: View {
+    let title: String
+    let icon: String
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            Haptics.impact(.light)
+            action()
+        } label: {
+            Label(title, systemImage: icon)
+        }
+        .buttonStyle(ActionButtonStyle(prominent: false))
+    }
+}
+
+private struct LogButton: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        Button {
+            Haptics.impact(.light)
+            model.showingLog = true
+        } label: {
+            Image(systemName: "text.alignleft")
+        }
+        .accessibilityLabel("Лог")
+    }
+}
+
+// MARK: small pieces
+
+/// Icon, headline, explanation and one action: the "nothing here yet" card.
+private struct PromptCard: View {
+    let icon: String
+    let title: String
+    let message: String
+    let buttonTitle: String
+    let buttonIcon: String
+    let action: () -> Void
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: icon)
+                .font(.system(size: 40))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(Palette.accent)
+            Text(title)
+                .font(.title3.weight(.semibold))
+            Text(message)
+                .font(.subheadline)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+            PrimaryButton(title: buttonTitle, icon: buttonIcon, action: action)
+                .padding(.top, 4)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity)
+        .glassCard(radius: 26)
+    }
+}
+
+private struct Footnote: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 4)
+    }
+}
+
+private struct MonospacedLines: View {
+    let lines: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                Text(line)
+                    .font(.system(.caption2, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
     }
 }
 
@@ -712,88 +894,83 @@ struct PrimaryButton: View {
 struct CardsPane: View {
     @ObservedObject var model: AppModel
 
+    var body: some View {
+        NavigationStack {
+            PaneScroll(model: model) {
+                content
+                    .animation(Motion.smooth, value: model.hasCarrier)
+                    .animation(Motion.smooth, value: model.cards.map { $0.identifier })
+            }
+            .refreshable { model.refreshCards() }
+            .navigationTitle("Скины карт")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { LogButton(model: model) }
+                ToolbarItem(placement: .topBarTrailing) { CardsMenu(model: model) }
+            }
+        }
+        .sheet(item: $model.editingCard) { selection in
+            SkinPreviewSheet(model: model, card: selection.card)
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if !model.hasCarrier {
+            PromptCard(icon: "folder.badge.plus",
+                       title: "Нужна папка-носитель",
+                       message: "Один раз выбери любую папку в «На iPhone». Через её bookmark hotd0g получает доступ к файловой системе.",
+                       buttonTitle: "Выбрать папку",
+                       buttonIcon: "folder") { model.chooseCarrier() }
+                .transition(.scale(scale: 0.95).combined(with: .opacity))
+        } else if model.cards.isEmpty {
+            PromptCard(icon: "creditcard.and.123",
+                       title: "Карт не видно",
+                       message: "Проведи картой в Apple Pay хотя бы раз — тогда Wallet создаст для неё папку в Passes/Cards.",
+                       buttonTitle: "Обновить",
+                       buttonIcon: "arrow.clockwise") { model.refreshCards() }
+                .disabled(model.busy)
+                .transition(.scale(scale: 0.95).combined(with: .opacity))
+        } else {
+            CardsGrid(cards: model.cards) { model.editSkin(of: $0) }
+                .disabled(model.busy)
+                .transition(.opacity)
+        }
+    }
+}
+
+private struct CardsMenu: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        Menu {
+            Button("Найти карты", systemImage: "arrow.clockwise") {
+                Haptics.impact(.light)
+                model.refreshCards()
+            }
+            Button("Сменить папку-носитель", systemImage: "folder.badge.gearshape") {
+                Haptics.impact(.light)
+                model.chooseCarrier()
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .accessibilityLabel("Действия")
+    }
+}
+
+private struct CardsGrid: View {
+    let cards: [HDWalletCard]
+    let onSelect: (HDWalletCard) -> Void
+
     private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Backdrop()
-                ScrollView {
-                    VStack(spacing: 16) {
-                        StatusBar(model: model)
-
-                        if !model.hasCarrier {
-                            carrierPrompt
-                        } else if model.cards.isEmpty {
-                            emptyState
-                        } else {
-                            LazyVGrid(columns: columns, spacing: 12) {
-                                ForEach(model.cards, id: \.identifier) { card in
-                                    CardTile(card: card) { model.requestPhoto(for: card) }
-                                }
-                            }
-                        }
-                    }
-                    .padding(16)
-                    .padding(.bottom, 118)
-                }
-                .refreshable { model.refreshCards() }
-            }
-            .navigationTitle("Скины карт")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        model.showingLog = true
-                    } label: { Image(systemName: "text.alignleft") }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button("Найти карты", systemImage: "arrow.clockwise") { model.refreshCards() }
-                        Button("Сменить папку-носитель", systemImage: "folder.badge.gearshape") {
-                            model.chooseCarrier()
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                }
+        LazyVGrid(columns: columns, spacing: 12) {
+            ForEach(cards, id: \.identifier) { card in
+                CardTile(card: card) { onSelect(card) }
+                    .transition(.scale(scale: 0.9).combined(with: .opacity))
             }
         }
-    }
-
-    private var carrierPrompt: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "folder.badge.plus")
-                .font(.system(size: 36))
-                .foregroundStyle(Palette.accent)
-            Text("Нужна папка-носитель")
-                .font(.headline)
-            Text("Один раз выбери любую папку в «На iPhone». Через её bookmark hotd0g получает доступ к файловой системе.")
-                .font(.footnote)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.white.opacity(0.65))
-            PrimaryButton(title: "Выбрать папку", icon: "folder") { model.chooseCarrier() }
-        }
-        .padding(20)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.08)))
-    }
-
-    private var emptyState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "creditcard.and.123")
-                .font(.system(size: 34))
-                .foregroundStyle(.white.opacity(0.4))
-            Text("Карт не видно")
-                .font(.headline)
-            Text("Проведи картой в Apple Pay хотя бы раз — тогда Wallet создаст для неё папку в Passes/Cards.")
-                .font(.footnote)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.white.opacity(0.6))
-            PrimaryButton(title: "Обновить", icon: "arrow.clockwise") { model.refreshCards() }
-        }
-        .padding(20)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.08)))
     }
 }
 
@@ -802,60 +979,273 @@ struct CardTile: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            ZStack(alignment: .bottomLeading) {
-                Group {
-                    if let data = card.preview, let image = UIImage(data: data) {
-                        Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
-                    } else {
-                        LinearGradient(colors: [Color.white.opacity(0.14), Color.white.opacity(0.05)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing)
-                        .overlay(Image(systemName: "creditcard")
-                            .font(.title2)
-                            .foregroundStyle(.white.opacity(0.35)))
-                    }
+        Button {
+            Haptics.impact(.light)
+            action()
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                CardArtwork(image: card.preview.flatMap { UIImage(data: $0) }, radius: 14)
+                HStack(spacing: 6) {
+                    CardCaption(card: card)
+                    Spacer(minLength: 0)
+                    Image(systemName: "paintbrush.fill")
+                        .font(.footnote)
+                        .foregroundStyle(Palette.accent)
                 }
-                .frame(height: 108)
-                .frame(maxWidth: .infinity)
-                .clipped()
-
-                LinearGradient(colors: [.clear, .black.opacity(0.78)],
-                               startPoint: .center, endPoint: .bottom)
-                    .frame(height: 108)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(shortID)
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.85))
-                    Text(card.hasCache ? "в Wallet" : "без кэша")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.white.opacity(0.5))
-                }
-                .padding(10)
-
-                VStack {
-                    HStack {
-                        Spacer()
-                        Image(systemName: "photo.badge.plus")
-                            .font(.system(size: 13, weight: .semibold))
-                            .padding(7)
-                            .background(.black.opacity(0.45), in: Circle())
-                            .foregroundStyle(Palette.accent)
-                    }
-                    Spacer()
-                }
-                .padding(8)
+                .padding(.horizontal, 4)
+                .padding(.bottom, 2)
             }
-            .frame(height: 108)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(.white.opacity(0.12)))
+            .padding(8)
+            .glassCard(radius: 22)
+            .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressableStyle())
+        .accessibilityHint("Открывает предпросмотр скина")
+    }
+}
+
+private struct CardCaption: View {
+    let card: HDWalletCard
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(String(card.identifier.prefix(10)) + "…")
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Text(card.hasCache ? "в Wallet" : "без кэша")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// A card face with the proportions SkinRenderer writes, filled the same way it fills them,
+/// so the crop on screen is the crop that ends up in Wallet.
+private struct CardArtwork: View {
+    let image: UIImage?
+    let radius: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        Color.clear
+            .aspectRatio(SkinRenderer.size3x.width / SkinRenderer.size3x.height, contentMode: .fit)
+            .overlay {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .transition(.opacity)
+                } else {
+                    placeholder
+                }
+            }
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.12)))
+            .contentShape(shape)
     }
 
-    private var shortID: String {
-        String(card.identifier.prefix(10)) + "…"
+    private var placeholder: some View {
+        LinearGradient(colors: [.white.opacity(0.14), .white.opacity(0.05)],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
+            .overlay {
+                Image(systemName: "creditcard")
+                    .font(.title2)
+                    .foregroundStyle(.tertiary)
+            }
+    }
+}
+
+// MARK: - skin preview
+
+/// Try a photo on the card before anything is written. Only "Применить" touches the device.
+private struct SkinPreviewSheet: View {
+    @ObservedObject var model: AppModel
+    let card: HDWalletCard
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var original: UIImage?
+    @State private var picked: PhotosPickerItem?
+    @State private var pickingPhoto = false
+    /// The full photo goes to the renderer, the scaled-down copy is what the screen draws.
+    @State private var source: UIImage?
+    @State private var thumbnail: UIImage?
+    @State private var showingOriginal = false
+    @State private var loading = false
+    @State private var failed = false
+
+    init(model: AppModel, card: HDWalletCard) {
+        self.model = model
+        self.card = card
+        _original = State(initialValue: card.preview.flatMap { UIImage(data: $0) })
+    }
+
+    private var displayed: UIImage? {
+        showingOriginal ? original : (thumbnail ?? original)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 20) {
+                    TiltCard(image: displayed)
+                        .overlay { if loading { ProgressView().controlSize(.large) } }
+                    if thumbnail != nil, original != nil {
+                        comparison
+                            .transition(.scale(scale: 0.95).combined(with: .opacity))
+                    }
+                    hint
+                }
+                .padding(20)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .safeAreaInset(edge: .bottom) { actions }
+            .navigationTitle("Предпросмотр")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Отмена") { dismiss() }
+                }
+            }
+        }
+        .tint(Palette.accent)
+        .preferredColorScheme(.dark)
+        .presentationDetents([.fraction(0.7), .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(.ultraThinMaterial)
+        .presentationCornerRadius(32)
+        .photosPicker(isPresented: $pickingPhoto, selection: $picked, matching: .images)
+        .task(id: picked) { await loadPicked() }
+    }
+
+    private var comparison: some View {
+        Picker("Сравнение", selection: $showingOriginal.animation(Motion.smooth)) {
+            Text("Сейчас").tag(true)
+            Text("Новый скин").tag(false)
+        }
+        .pickerStyle(.segmented)
+        .onChange(of: showingOriginal) { _, _ in Haptics.impact(.soft) }
+    }
+
+    private var hint: some View {
+        Text(hintText)
+            .font(.footnote)
+            .foregroundStyle(failed ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+            .multilineTextAlignment(.center)
+    }
+
+    private var hintText: String {
+        if failed { return "Не удалось открыть это фото. Попробуй другое." }
+        return source == nil
+            ? "Выбери фото — оно появится на карте. До применения ничего не записывается."
+            : "Так фото ляжет на карту. Проведи по ней пальцем, чтобы наклонить."
+    }
+
+    private var actions: some View {
+        VStack(spacing: 10) {
+            if let source {
+                PrimaryButton(title: "Применить", icon: "checkmark.circle.fill",
+                              enabled: !model.busy && !loading) {
+                    model.applyCardSkins(source, to: card)
+                    dismiss()
+                }
+                SecondaryButton(title: "Другое фото", icon: "photo.on.rectangle.angled") {
+                    pickingPhoto = true
+                }
+            } else {
+                PrimaryButton(title: "Выбрать фото", icon: "photo.on.rectangle.angled",
+                              enabled: !loading) {
+                    pickingPhoto = true
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+    }
+
+    /// Runs under `.task(id:)`, so picking another photo cancels a load still in flight.
+    @MainActor
+    private func loadPicked() async {
+        guard let picked else { return }
+        loading = true
+        failed = false
+        let data = try? await picked.loadTransferable(type: Data.self)
+        guard !Task.isCancelled else { return }
+        guard let data, let image = UIImage(data: data) else {
+            loading = false
+            failed = true
+            return
+        }
+        let small = await Self.thumbnail(of: image)
+        guard !Task.isCancelled else { return }
+        withAnimation(Motion.smooth) {
+            source = image
+            thumbnail = small
+            showingOriginal = false
+            loading = false
+        }
+        Haptics.impact(.soft)
+    }
+
+    /// A 48 MP photo redrawn on every frame of the tilt would stutter.
+    private static func thumbnail(of image: UIImage) async -> UIImage {
+        let longest = max(image.size.width, image.size.height)
+        guard longest > 1400 else { return image }
+        let scale = 1400 / longest
+        let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        return await image.byPreparingThumbnail(ofSize: size) ?? image
+    }
+}
+
+/// Leans towards the finger and springs back when released.
+private struct TiltCard: View {
+    let image: UIImage?
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState(resetTransaction: Transaction(animation: .spring(response: 0.5, dampingFraction: 0.55)))
+    private var tilt: CGSize = .zero
+
+    init(image: UIImage?) {
+        self.image = image
+    }
+
+    private var isTilting: Bool { tilt != .zero }
+
+    var body: some View {
+        CardArtwork(image: image, radius: 22)
+            .overlay { glare }
+            .rotation3DEffect(.degrees(Double(tilt.width)), axis: (x: 0, y: 1, z: 0), perspective: 0.6)
+            .rotation3DEffect(.degrees(Double(-tilt.height)), axis: (x: 1, y: 0, z: 0), perspective: 0.6)
+            .scaleEffect(isTilting ? 1.02 : 1)
+            .shadow(color: .black.opacity(0.45), radius: 22, x: -tilt.width, y: 14)
+            .animation(Motion.press, value: tilt)
+            .gesture(drag, including: reduceMotion ? .none : .all)
+            .onChange(of: isTilting) { _, tilting in
+                if tilting { Haptics.impact(.soft) }
+            }
+            .accessibilityElement()
+            .accessibilityLabel("Предпросмотр карты")
+    }
+
+    private var drag: some Gesture {
+        DragGesture(minimumDistance: 4)
+            .updating($tilt) { value, state, _ in
+                state = CGSize(width: Self.clamp(value.translation.width / 9),
+                               height: Self.clamp(value.translation.height / 9))
+            }
+    }
+
+    private var glare: some View {
+        LinearGradient(colors: [.white.opacity(0.35), .clear],
+                       startPoint: UnitPoint(x: 0.5 - Double(tilt.width) / 28, y: 0),
+                       endPoint: .bottom)
+            .opacity(isTilting ? 1 : 0)
+            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .allowsHitTesting(false)
+    }
+
+    private static func clamp(_ value: CGFloat) -> CGFloat {
+        min(14, max(-14, value))
     }
 }
 
@@ -866,150 +1256,226 @@ struct PasscodePane: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                Backdrop()
-                ScrollView {
-                    VStack(spacing: 12) {
-                        StatusBar(model: model)
-                        previewCard
-                        modePicker
-                        PrimaryButton(title: model.hasPasscodeTheme ? "Применить тему" : "Выбрать фото",
-                                      icon: model.hasPasscodeTheme ? "checkmark.circle" : "photo") {
-                            model.hasPasscodeTheme ? model.applyPasscode() : model.requestPasscodePhoto()
-                        }
-                        .disabled(model.busy)
-
-                        Button {
-                            model.pickingTheme = true
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "shippingbox")
-                                Text(model.importedTheme == nil ? "Импорт .passthm" : "Другой .passthm")
-                                    .fontWeight(.medium)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(.ultraThinMaterial,
-                                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(Palette.accent.opacity(0.35)))
-                            .foregroundStyle(Palette.accent)
-                        }
-                        .disabled(model.busy)
-                        footnote
-                    }
-                    .padding(16)
-                    .padding(.bottom, 118)
-                }
+            PaneScroll(model: model) {
+                PasscodePreviewCard(model: model)
+                PasscodeModePicker(selection: model.passcodeMode) { model.setPasscodeMode($0) }
+                    .disabled(model.importedTheme != nil || model.busy)
+                    .opacity(model.importedTheme == nil ? 1 : 0.45)
+                PasscodeActions(model: model)
+                Footnote(text: "Заблокируй и разблокируй телефон, чтобы увидеть тему. После перезагрузки iOS может собрать клавиатуру заново — просто примени ещё раз.")
             }
             .navigationTitle("Клавиатура пароля")
             .task { model.probeKeypadCache() }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        model.showingLog = true
-                    } label: { Image(systemName: "text.alignleft") }
-                }
+                ToolbarItem(placement: .topBarTrailing) { LogButton(model: model) }
             }
         }
     }
+}
 
-    private var previewCard: some View {
+private struct PasscodeActions: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
         VStack(spacing: 10) {
-            Group {
-                if let preview = model.passcodePreview {
-                    Image(uiImage: preview)
-                        .resizable()
-                        .aspectRatio(915.0 / 1148.0, contentMode: .fit)
-                } else {
-                    ZStack {
-                        Color.black
-                        VStack(spacing: 8) {
-                            Image(systemName: "circle.grid.3x3.fill")
-                                .font(.system(size: 30))
-                                .foregroundStyle(.white.opacity(0.25))
-                            Text("выбери фото — клавиатура\nсоберётся из него")
-                                .font(.caption)
-                                .multilineTextAlignment(.center)
-                                .foregroundStyle(.white.opacity(0.4))
-                        }
-                    }
-                    .aspectRatio(915.0 / 1148.0, contentMode: .fit)
-                }
-            }
-            .frame(maxWidth: 168)
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(.white.opacity(0.14)))
-
-            if let theme = model.importedTheme {
-                HStack(spacing: 6) {
-                    Image(systemName: "shippingbox.fill").font(.caption2)
-                    Text(theme).font(.caption2.monospaced()).lineLimit(1).truncationMode(.middle)
-                }
-                .foregroundStyle(.white.opacity(0.55))
-            }
-
             if model.hasPasscodeTheme {
-                HStack(spacing: 16) {
-                    Button {
-                        model.requestPasscodePhoto()
-                    } label: {
-                        Label("Из фото", systemImage: "photo.on.rectangle.angled")
-                            .font(.footnote.weight(.medium))
-                    }
-                    if model.importedTheme != nil {
-                        Button {
-                            model.pickingTheme = true
-                        } label: {
-                            Label("Пакет", systemImage: "shippingbox")
-                                .font(.footnote.weight(.medium))
-                        }
-                    }
+                PrimaryButton(title: "Применить тему", icon: "checkmark.circle.fill") {
+                    model.applyPasscode()
                 }
-                .tint(Palette.accent)
+                SecondaryButton(title: "Другое фото", icon: "photo.on.rectangle.angled") {
+                    model.requestPasscodePhoto()
+                }
+            } else {
+                PrimaryButton(title: "Выбрать фото", icon: "photo.on.rectangle.angled") {
+                    model.requestPasscodePhoto()
+                }
+            }
+            SecondaryButton(title: model.importedTheme == nil ? "Импорт .passthm" : "Другой .passthm",
+                            icon: "shippingbox") {
+                model.pickingTheme = true
+            }
+        }
+        .disabled(model.busy)
+        .animation(Motion.smooth, value: model.hasPasscodeTheme)
+    }
+}
+
+private struct PasscodePreviewCard: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 14) {
+            if let preview = model.passcodePreview {
+                // A package's artwork may already have the digits drawn in.
+                KeypadPreview(image: preview, showsDigits: model.importedTheme == nil)
+                    .transition(.scale(scale: 0.95).combined(with: .opacity))
+            } else {
+                placeholder
+                    .transition(.opacity)
+            }
+            if let theme = model.importedTheme {
+                Label(theme, systemImage: "shippingbox.fill")
+                    .font(.caption.monospaced())
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(14)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.08)))
+        .padding(18)
+        .glassCard(radius: 26)
+        .animation(Motion.smooth, value: model.passcodePreview)
     }
 
-    private var modePicker: some View {
-        HStack(spacing: 10) {
-            ForEach(PasscodeSkin.Mode.allCases) { mode in
-                let selected = model.passcodeMode == mode
-                Button {
-                    model.setPasscodeMode(mode)
-                } label: {
-                    VStack(spacing: 3) {
-                        Text(mode.title)
-                            .font(.footnote.weight(.semibold))
-                        Text(mode.detail)
-                            .font(.system(size: 10))
-                            .foregroundStyle(selected ? .black.opacity(0.65) : .white.opacity(0.5))
-                            .multilineTextAlignment(.center)
+    private var placeholder: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "circle.grid.3x3.fill")
+                .font(.system(size: 36))
+                .foregroundStyle(.tertiary)
+            Text("Выбери фото — клавиатура\nсоберётся из него")
+                .font(.subheadline)
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 56)
+    }
+}
+
+/// The rendered keypad with live keys on top: tap the digits as on the lock screen.
+private struct KeypadPreview: View {
+    let image: UIImage
+    let showsDigits: Bool
+
+    @State private var entered = 0
+    private let codeLength = 6
+
+    init(image: UIImage, showsDigits: Bool) {
+        self.image = image
+        self.showsDigits = showsDigits
+    }
+
+    var body: some View {
+        VStack(spacing: 16) {
+            dots
+            Image(uiImage: image)
+                .resizable()
+                .aspectRatio(PasscodeSkin.gridSize.width / PasscodeSkin.gridSize.height, contentMode: .fit)
+                .overlay {
+                    GeometryReader { proxy in
+                        ForEach(Array(PasscodeSkin.digits.enumerated()), id: \.element) { index, digit in
+                            key(digit, index: index, in: proxy.size)
+                        }
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(selected ? AnyShapeStyle(Palette.accent) : AnyShapeStyle(Color.white.opacity(0.07)),
-                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .foregroundStyle(selected ? Color.black : Color.white)
                 }
-                .buttonStyle(.plain)
+                .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .strokeBorder(.white.opacity(0.14)))
+        }
+        .frame(maxWidth: 260)
+    }
+
+    private var dots: some View {
+        HStack(spacing: 14) {
+            ForEach(0..<codeLength, id: \.self) { index in
+                Circle()
+                    .strokeBorder(.white.opacity(0.8), lineWidth: 1)
+                    .background(Circle().fill(index < entered ? Color.white : .clear))
+                    .frame(width: 11, height: 11)
+                    .scaleEffect(index == entered - 1 ? 1.2 : 1)
             }
         }
-        .disabled(model.importedTheme != nil)
-        .opacity(model.importedTheme == nil ? 1 : 0.45)
+        .accessibilityHidden(true)
     }
 
-    private var footnote: some View {
-        Text("Заблокируй и разблокируй телефон, чтобы увидеть тему. После перезагрузки iOS может собрать клавиатуру заново — просто примени ещё раз.")
-            .font(.caption2)
-            .foregroundStyle(.white.opacity(0.45))
-            .lineLimit(3)
-            .frame(maxWidth: .infinity, alignment: .leading)
+    private func key(_ digit: String, index: Int, in size: CGSize) -> some View {
+        // Three columns by four rows; the lone "0" sits in the middle of the last row.
+        let column = digit == "0" ? 1 : index % 3
+        let row = index / 3
+        let cell = CGSize(width: size.width / 3, height: size.height / 4)
+        let diameter = min(cell.width, cell.height) * 0.78
+
+        return Button {
+            Haptics.impact(.light)
+            withAnimation(Motion.press) {
+                entered = entered >= codeLength ? 1 : entered + 1
+            }
+        } label: {
+            Text(showsDigits ? digit : "")
+                .font(.system(size: diameter * 0.46, weight: .regular))
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.35), radius: 3)
+                .frame(width: diameter, height: diameter)
+        }
+        .buttonStyle(KeypadKeyStyle())
+        .accessibilityLabel(digit)
+        .position(x: cell.width * (CGFloat(column) + 0.5),
+                  y: cell.height * (CGFloat(row) + 0.5))
+    }
+}
+
+private struct KeypadKeyStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(Circle().fill(.white.opacity(configuration.isPressed ? 0.4 : 0)))
+            .contentShape(Circle())
+            .scaleEffect(configuration.isPressed ? 1.08 : 1)
+            .animation(Motion.press, value: configuration.isPressed)
+    }
+}
+
+private struct PasscodeModePicker: View {
+    let selection: PasscodeSkin.Mode
+    let onSelect: (PasscodeSkin.Mode) -> Void
+
+    @Namespace private var highlight
+
+    init(selection: PasscodeSkin.Mode, onSelect: @escaping (PasscodeSkin.Mode) -> Void) {
+        self.selection = selection
+        self.onSelect = onSelect
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(PasscodeSkin.Mode.allCases) { mode in
+                option(mode)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(4)
+        .glassCard(radius: 20)
+        .animation(Motion.smooth, value: selection)
+    }
+
+    private func option(_ mode: PasscodeSkin.Mode) -> some View {
+        let selected = selection == mode
+        return Button {
+            Haptics.impact(.light)
+            onSelect(mode)
+        } label: {
+            VStack(spacing: 3) {
+                Text(mode.title)
+                    .font(.subheadline.weight(.semibold))
+                Text(mode.detail)
+                    .font(.caption2)
+                    .opacity(0.65)
+                    .multilineTextAlignment(.center)
+            }
+            .foregroundStyle(selected ? Color.black : Color.white)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 10)
+            .background {
+                if selected {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Palette.accent)
+                        .matchedGeometryEffect(id: "selection", in: highlight)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -1020,94 +1486,59 @@ struct PosterPane: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                Backdrop()
-                ScrollView {
-                    VStack(spacing: 12) {
-                        StatusBar(model: model)
-                        card
-                        PrimaryButton(title: model.posterChecked ? "Проверить снова" : "Проверить PosterBoard",
-                                      icon: "magnifyingglass") {
-                            model.probePosterBoard()
-                        }
-                        .disabled(model.busy)
-
-                        Button {
-                            model.pickingTendies = true
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "square.stack.3d.up")
-                                Text("Разобрать .tendies")
-                                    .fontWeight(.medium)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(.ultraThinMaterial,
-                                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(Palette.accent.opacity(0.35)))
-                            .foregroundStyle(Palette.accent)
-                        }
-                        .disabled(model.busy)
-
-                        if !model.tendiesLines.isEmpty {
-                            VStack(alignment: .leading, spacing: 4) {
-                                ForEach(Array(model.tendiesLines.enumerated()), id: \.offset) { _, line in
-                                    Text(line)
-                                        .font(.system(.caption2, design: .monospaced))
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                            }
-                            .padding(12)
-                            .background(.ultraThinMaterial,
-                                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        }
-                        footnote
+            PaneScroll(model: model) {
+                PosterStatusCard(checked: model.posterChecked, lines: model.posterLines)
+                VStack(spacing: 10) {
+                    PrimaryButton(title: model.posterChecked ? "Проверить снова" : "Проверить PosterBoard",
+                                  icon: "magnifyingglass") { model.probePosterBoard() }
+                    SecondaryButton(title: "Разобрать .tendies", icon: "square.stack.3d.up") {
+                        model.pickingTendies = true
                     }
-                    .padding(16)
-                    .padding(.bottom, 118)
                 }
+                .disabled(model.busy)
+
+                if !model.tendiesLines.isEmpty {
+                    MonospacedLines(lines: model.tendiesLines)
+                        .padding(14)
+                        .glassCard(radius: 18)
+                        .transition(.scale(scale: 0.95).combined(with: .opacity))
+                }
+                Footnote(text: "Если контейнер найден — следующим шагом будет разбор .tendies и запись дескрипторов с перезапуском PosterBoard. Если нет — обои на этой прошивке недоступны, и остаются только карты.")
             }
+            .animation(Motion.smooth, value: model.tendiesLines)
             .navigationTitle("Обои PosterBoard")
         }
     }
+}
 
-    private var card: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Image(systemName: "wallpaper")
-                    .foregroundStyle(Palette.accent)
+private struct PosterStatusCard: View {
+    let checked: Bool
+    let lines: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label {
                 Text("Обои Tendies")
-                    .font(.headline)
+            } icon: {
+                Image(systemName: "photo.on.rectangle.angled")
+                    .foregroundStyle(Palette.accent)
             }
+            .font(.headline)
             Text("Обои PosterBoard живут в контейнере com.apple.PosterBoard: дескрипторы в PRBPosterExtensionDataStore, настройки в Library/Preferences. Это другой контейнер, поэтому сначала проверяем, достаём ли мы его вообще.")
                 .font(.footnote)
-                .foregroundStyle(.white.opacity(0.6))
-            if model.posterLines.isEmpty {
-                Text(model.posterChecked ? "нет данных" : "проверка ещё не запускалась")
+                .foregroundStyle(.secondary)
+            if lines.isEmpty {
+                Text(checked ? "нет данных" : "проверка ещё не запускалась")
                     .font(.caption)
-                    .foregroundStyle(.white.opacity(0.35))
+                    .foregroundStyle(.tertiary)
             } else {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(model.posterLines.enumerated()), id: \.offset) { _, line in
-                        Text(line)
-                            .font(.system(.caption2, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
+                MonospacedLines(lines: lines)
             }
         }
-        .padding(14)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(.white.opacity(0.08)))
-    }
-
-    private var footnote: some View {
-        Text("Если контейнер найден — следующим шагом будет разбор .tendies и запись дескрипторов с перезапуском PosterBoard. Если нет — обои на этой прошивке недоступны, и остаются только карты.")
-            .font(.caption2)
-            .foregroundStyle(.white.opacity(0.45))
-            .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard()
+        .animation(Motion.smooth, value: lines)
     }
 }
 
@@ -1119,16 +1550,9 @@ struct LogSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(Array(model.log.enumerated()), id: \.offset) { _, line in
-                        Text(line)
-                            .font(.system(.caption2, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(14)
+                MonospacedLines(lines: model.log)
+                    .padding(16)
             }
-            .background(Color.black.opacity(0.9))
             .textSelection(.enabled)
             .navigationTitle("Лог")
             .navigationBarTitleDisplayMode(.inline)
@@ -1138,11 +1562,15 @@ struct LogSheet: View {
                 }
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Копировать") {
+                        Haptics.impact(.light)
                         UIPasteboard.general.string = model.log.joined(separator: "\n")
                     }
                 }
             }
         }
         .preferredColorScheme(.dark)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(.ultraThinMaterial)
     }
 }

@@ -1,0 +1,46 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: hotskin/HotSkin
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build unsigned app
+        run: |
+          xcodebuild -version
+          xcodebuild \
+            -project Skins.xcodeproj \
+            -scheme Skins \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DD \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -R build/DD/Build/Products/Release-iphoneos/Skins.app build/ipa/Payload/
+          cd build/ipa
+          zip -qry ../HotSkin.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HotSkin
+          path: hotskin/HotSkin/build/HotSkin.ipa
+          if-no-files-found: error

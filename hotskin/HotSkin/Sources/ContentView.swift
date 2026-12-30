@@ -541,6 +541,7 @@ struct ContentView: View {
     var body: some View {
         root
             .tint(Palette.accent)
+            .fontDesign(.rounded)
             .preferredColorScheme(.dark)
             .fileImporter(isPresented: $model.pickingCarrier,
                           allowedContentTypes: [.folder],
@@ -617,8 +618,12 @@ struct ContentView: View {
 // MARK: - design system
 
 enum Palette {
-    static let accent = Color(red: 0.36, green: 0.86, blue: 0.78)
-    static let accentDeep = Color(red: 0.20, green: 0.62, blue: 0.95)
+    static let accent = Color(red: 1.00, green: 0.36, blue: 0.62)
+    static let accentDeep = Color(red: 0.49, green: 0.32, blue: 1.00)
+    static let warm = Color(red: 1.00, green: 0.62, blue: 0.25)
+
+    static let brand = LinearGradient(colors: [accentDeep, accent, warm],
+                                      startPoint: .topLeading, endPoint: .bottomTrailing)
 }
 
 private enum Motion {
@@ -655,16 +660,17 @@ private extension View {
 struct Backdrop: View {
     var body: some View {
         ZStack {
-            LinearGradient(colors: [Color(red: 0.05, green: 0.06, blue: 0.11),
-                                    Color(red: 0.08, green: 0.10, blue: 0.19),
-                                    Color(red: 0.04, green: 0.05, blue: 0.09)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-            RadialGradient(colors: [Palette.accent.opacity(0.20), .clear],
-                           center: .topTrailing, startRadius: 8, endRadius: 420)
-            RadialGradient(colors: [Palette.accentDeep.opacity(0.16), .clear],
-                           center: .bottomLeading, startRadius: 8, endRadius: 380)
+            Color(red: 0.05, green: 0.03, blue: 0.10)
+            glow(Palette.accentDeep, at: .topLeading, radius: 460)
+            glow(Palette.accent, at: .trailing, radius: 340)
+            glow(Palette.warm, at: .bottomLeading, radius: 380)
         }
         .ignoresSafeArea()
+    }
+
+    private func glow(_ color: Color, at point: UnitPoint, radius: CGFloat) -> some View {
+        RadialGradient(colors: [color.opacity(0.42), .clear],
+                       center: point, startRadius: 0, endRadius: radius)
     }
 }
 
@@ -757,25 +763,25 @@ private struct ActionButtonBody: View {
     private var fill: AnyShapeStyle {
         guard prominent else { return AnyShapeStyle(.ultraThinMaterial) }
         guard isEnabled else { return AnyShapeStyle(Color.white.opacity(0.08)) }
-        return AnyShapeStyle(LinearGradient(colors: [Palette.accent, Palette.accentDeep],
-                                            startPoint: .leading, endPoint: .trailing))
+        return AnyShapeStyle(Palette.brand)
     }
 
     private var foreground: Color {
         guard isEnabled else { return .white.opacity(0.4) }
-        return prominent ? .black : Palette.accent
+        return .white
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let shape = Capsule(style: .continuous)
         configuration.label
-            .font(.body.weight(.semibold))
+            .font(.body.weight(.bold))
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
+            .padding(.vertical, 16)
             .foregroundStyle(foreground)
             .background(fill, in: shape)
-            .overlay(shape.strokeBorder(.white.opacity(prominent ? 0 : 0.10)))
+            .overlay(shape.strokeBorder(.white.opacity(prominent ? 0.25 : 0.14)))
             .contentShape(shape)
+            .shadow(color: Palette.accent.opacity(prominent && isEnabled ? 0.45 : 0), radius: 16, y: 8)
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .opacity(configuration.isPressed ? 0.9 : 1)
             .animation(Motion.press, value: configuration.isPressed)
@@ -835,7 +841,6 @@ private struct LogButton: View {
 
 /// Icon, headline, explanation and one action: the "nothing here yet" card.
 private struct PromptCard: View {
-    let icon: String
     let title: String
     let message: String
     let buttonTitle: String
@@ -843,13 +848,12 @@ private struct PromptCard: View {
     let action: () -> Void
 
     var body: some View {
-        VStack(spacing: 14) {
-            Image(systemName: icon)
-                .font(.system(size: 40))
-                .symbolRenderingMode(.hierarchical)
-                .foregroundStyle(Palette.accent)
+        VStack(spacing: 16) {
+            CardFan()
+                .padding(.vertical, 18)
             Text(title)
-                .font(.title3.weight(.semibold))
+                .font(.title2.weight(.bold))
+                .multilineTextAlignment(.center)
             Text(message)
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
@@ -857,9 +861,67 @@ private struct PromptCard: View {
             PrimaryButton(title: buttonTitle, icon: buttonIcon, action: action)
                 .padding(.top, 4)
         }
-        .padding(20)
+        .padding(24)
         .frame(maxWidth: .infinity)
-        .glassCard(radius: 26)
+        .glassCard(radius: 32)
+    }
+}
+
+/// Three floating cards: what the app is about, at a glance.
+private struct CardFan: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var lifted = false
+
+    var body: some View {
+        ZStack {
+            face([Palette.accentDeep, .blue])
+                .rotationEffect(.degrees(lifted ? -16 : -10))
+                .offset(x: -44, y: 6)
+            face([Palette.warm, .yellow])
+                .rotationEffect(.degrees(lifted ? 16 : 10))
+                .offset(x: 44, y: 6)
+            face([Palette.accent, Palette.accentDeep])
+                .offset(y: lifted ? -8 : 2)
+        }
+        .animation(.spring(response: 2.2, dampingFraction: 0.7).repeatForever(autoreverses: true),
+                   value: lifted)
+        .onAppear { lifted = !reduceMotion }
+        .accessibilityHidden(true)
+    }
+
+    private func face(_ colors: [Color]) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return shape
+            .fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
+            .frame(width: 160, height: 101)
+            .overlay(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(.white.opacity(0.75))
+                    .frame(width: 26, height: 19)
+                    .padding(14)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                Image(systemName: "wave.3.right")
+                    .font(.headline)
+                    .foregroundStyle(.white.opacity(0.85))
+                    .padding(14)
+            }
+            .overlay(shape.strokeBorder(.white.opacity(0.35)))
+            .shadow(color: .black.opacity(0.35), radius: 14, y: 8)
+    }
+}
+
+/// Which build is on the phone: the quickest way to tell an old install from a new one.
+private struct VersionFooter: View {
+    private var version: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+    }
+
+    var body: some View {
+        Text("HotSkin \(version)")
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.tertiary)
+            .padding(.top, 8)
     }
 }
 
@@ -900,9 +962,10 @@ struct CardsPane: View {
                 content
                     .animation(Motion.smooth, value: model.hasCarrier)
                     .animation(Motion.smooth, value: model.cards.map { $0.identifier })
+                VersionFooter()
             }
             .refreshable { model.refreshCards() }
-            .navigationTitle("Скины карт")
+            .navigationTitle("HotSkin")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { LogButton(model: model) }
                 ToolbarItem(placement: .topBarTrailing) { CardsMenu(model: model) }
@@ -916,15 +979,13 @@ struct CardsPane: View {
     @ViewBuilder
     private var content: some View {
         if !model.hasCarrier {
-            PromptCard(icon: "folder.badge.plus",
-                       title: "Нужна папка-носитель",
+            PromptCard(title: "Нужна папка-носитель",
                        message: "Один раз выбери любую папку в «На iPhone». Через её bookmark hotd0g получает доступ к файловой системе.",
                        buttonTitle: "Выбрать папку",
                        buttonIcon: "folder") { model.chooseCarrier() }
                 .transition(.scale(scale: 0.95).combined(with: .opacity))
         } else if model.cards.isEmpty {
-            PromptCard(icon: "creditcard.and.123",
-                       title: "Карт не видно",
+            PromptCard(title: "Карт не видно",
                        message: "Проведи картой в Apple Pay хотя бы раз — тогда Wallet создаст для неё папку в Passes/Cards.",
                        buttonTitle: "Обновить",
                        buttonIcon: "arrow.clockwise") { model.refreshCards() }
@@ -962,10 +1023,8 @@ private struct CardsGrid: View {
     let cards: [HDWalletCard]
     let onSelect: (HDWalletCard) -> Void
 
-    private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
-
     var body: some View {
-        LazyVGrid(columns: columns, spacing: 12) {
+        LazyVStack(spacing: 20) {
             ForEach(cards, id: \.identifier) { card in
                 CardTile(card: card) { onSelect(card) }
                     .transition(.scale(scale: 0.9).combined(with: .opacity))
@@ -983,21 +1042,12 @@ struct CardTile: View {
             Haptics.impact(.light)
             action()
         } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                CardArtwork(image: card.preview.flatMap { UIImage(data: $0) }, radius: 14)
-                HStack(spacing: 6) {
+            CardArtwork(image: card.preview.flatMap { UIImage(data: $0) }, radius: 22)
+                .overlay(alignment: .bottom) {
                     CardCaption(card: card)
-                    Spacer(minLength: 0)
-                    Image(systemName: "paintbrush.fill")
-                        .font(.footnote)
-                        .foregroundStyle(Palette.accent)
+                        .padding(10)
                 }
-                .padding(.horizontal, 4)
-                .padding(.bottom, 2)
-            }
-            .padding(8)
-            .glassCard(radius: 22)
-            .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .shadow(color: Palette.accentDeep.opacity(0.45), radius: 20, y: 12)
         }
         .buttonStyle(PressableStyle())
         .accessibilityHint("Открывает предпросмотр скина")
@@ -1008,15 +1058,26 @@ private struct CardCaption: View {
     let card: HDWalletCard
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(String(card.identifier.prefix(10)) + "…")
-                .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-            Text(card.hasCache ? "в Wallet" : "без кэша")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(String(card.identifier.prefix(10)) + "…")
+                    .font(.system(.subheadline, design: .monospaced).weight(.semibold))
+                    .lineLimit(1)
+                Text(card.hasCache ? "в Wallet" : "без кэша")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "paintbrush.pointed.fill")
+                .font(.subheadline)
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(Palette.brand, in: Circle())
         }
+        .foregroundStyle(.white)
+        .padding(.leading, 14)
+        .padding([.vertical, .trailing], 8)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }
 
@@ -1046,8 +1107,8 @@ private struct CardArtwork: View {
     }
 
     private var placeholder: some View {
-        LinearGradient(colors: [.white.opacity(0.14), .white.opacity(0.05)],
-                       startPoint: .topLeading, endPoint: .bottomTrailing)
+        Palette.brand
+            .opacity(0.55)
             .overlay {
                 Image(systemName: "creditcard")
                     .font(.title2)
@@ -1112,8 +1173,8 @@ private struct SkinPreviewSheet: View {
         .preferredColorScheme(.dark)
         .presentationDetents([.fraction(0.7), .large])
         .presentationDragIndicator(.visible)
-        .presentationBackground(.ultraThinMaterial)
-        .presentationCornerRadius(32)
+        .presentationBackground { Backdrop() }
+        .presentationCornerRadius(36)
         .photosPicker(isPresented: $pickingPhoto, selection: $picked, matching: .images)
         .task(id: picked) { await loadPicked() }
     }
@@ -1461,7 +1522,7 @@ private struct PasscodeModePicker: View {
                     .opacity(0.65)
                     .multilineTextAlignment(.center)
             }
-            .foregroundStyle(selected ? Color.black : Color.white)
+            .foregroundStyle(.white)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.horizontal, 6)
             .padding(.vertical, 10)

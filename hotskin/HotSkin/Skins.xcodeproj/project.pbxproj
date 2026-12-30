@@ -181,7 +181,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Info.plist;
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.3;
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.hotskin;
 				PRODUCT_NAME = Skins;
 				SWIFT_OBJC_BRIDGING_HEADER = "Sources/BridgingHeader.h";
@@ -198,7 +198,7 @@
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Info.plist;
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.3;
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.hotskin;
 				PRODUCT_NAME = Skins;
 				SWIFT_OBJC_BRIDGING_HEADER = "Sources/BridgingHeader.h";

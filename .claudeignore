@@ -1,0 +1,6 @@
+*.m
+*.h
+*.png
+*.xcodeproj/
+*.xcworkspace/
+.github/
